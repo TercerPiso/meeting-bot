@@ -100,6 +100,44 @@ export class GoogleMeetBot extends MeetBotBase {
     this._logger.info('Navigating to Google Meet URL...');
     await this.page.goto(url, { waitUntil: 'domcontentloaded' });
 
+    // An anonymous guest sees "You can't join this video call" while nobody is in
+    // the meeting yet (the bot arrives before the host). Reload until it opens.
+    const cantJoinText = /You can['’]t join this video call|No puedes unirte a esta videollamada|No podés unirte a esta videollamada|Sie können an diesem Videoanruf nicht teilnehmen/i;
+    const isCantJoinPage = async () => {
+      // isVisible() does not wait: give Meet time to render either screen first.
+      const cantJoin = this.page.getByText(cantJoinText).first();
+      const preJoin = this.page.locator('input[type="text"]')
+        .or(this.page.locator('button').filter({ hasText: /Ask to join|Join now|Continue as guest|Continue without microphone and camera|Pedir unirse|Unirse ahora|Continuar como invitado/i }))
+        .first();
+      await cantJoin.or(preJoin).first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => undefined);
+      return await cantJoin.isVisible().catch(() => false);
+    };
+    const waitUntilJoinable = async () => {
+      const deadline = Date.now() + config.googleWaitForHostMinutes * 60 * 1000;
+      let polls = 0;
+      while (await isCantJoinPage()) {
+        if (Date.now() >= deadline) {
+          this._logger.info('Google Meet still says the bot cannot join; giving up', { userId, teamId, polls });
+          throw new WaitingAtLobbyRetryError(
+            'Google Meet bot could not enter the meeting: nobody joined or anonymous guests are blocked',
+            (await this.page.innerText('body').catch(() => '')).slice(0, 500),
+            false,
+            0
+          );
+        }
+        polls++;
+        if (polls === 1 || polls % 5 === 0) {
+          this._logger.info('Google Meet says the bot cannot join yet; waiting for the host...', {
+            userId, teamId, polls, waitMinutes: config.googleWaitForHostMinutes
+          });
+        }
+        await this.page.waitForTimeout(config.googleWaitForHostPollSeconds * 1000);
+        await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+      }
+      if (polls > 0) this._logger.info('Google Meet pre-join page is available now', { userId, teamId, polls });
+    };
+    await waitUntilJoinable();
+
     const nameInputSelector = 'input[type="text"]';
     const clickContinueWithoutDevicesIfPresent = async (timeout = 5000) => {
       const continueWithoutDevicesButton = this.page
@@ -117,8 +155,26 @@ export class GoogleMeetBot extends MeetBotBase {
       return false;
     };
 
+    // Since late 2026 Meet asks anonymous visitors to pick "Continue as guest" (or
+    // "Sign in with Google") before it shows the name field.
+    const clickContinueAsGuestIfPresent = async (timeout = 10000) => {
+      const continueAsGuestButton = this.page
+        .locator('button')
+        .filter({ hasText: /Continue as guest|Continuar como invitado|Als Gast fortfahren/i })
+        .first();
+      const visible = await continueAsGuestButton.waitFor({ state: 'visible', timeout })
+        .then(() => true, () => false);
+      if (visible) {
+        this._logger.info('Clicking Continue as guest button...');
+        await continueAsGuestButton.click();
+        return true;
+      }
+      return false;
+    };
+
     const waitForPreJoinReady = async () => {
       await clickContinueWithoutDevicesIfPresent();
+      await clickContinueAsGuestIfPresent();
       await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 15000 });
     };
 
@@ -189,6 +245,7 @@ export class GoogleMeetBot extends MeetBotBase {
           });
 
           await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+          await waitUntilJoinable();
 
           try {
             await waitForPreJoinReady();
@@ -203,7 +260,10 @@ export class GoogleMeetBot extends MeetBotBase {
         });
         await retryActionWithWait(
           'Waiting for the input field',
-          async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
+          async () => {
+            await clickContinueAsGuestIfPresent(2000);
+            await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 });
+          },
           this._logger,
           3,
           15000,
