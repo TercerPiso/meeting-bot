@@ -73,6 +73,10 @@ export default {
   googleAnonymousJoinRequestAttempts: process.env.GOOGLE_ANONYMOUS_JOIN_REQUEST_ATTEMPTS ?
     Number(process.env.GOOGLE_ANONYMOUS_JOIN_REQUEST_ATTEMPTS) :
     10,
+  // Anonymous guests get "You can't join this video call" until someone is in the
+  // meeting: keep reloading this long before giving up (tercerpiso fork).
+  googleWaitForHostMinutes: process.env.GOOGLE_WAIT_FOR_HOST_MINUTES ? Number(process.env.GOOGLE_WAIT_FOR_HOST_MINUTES) : 15,
+  googleWaitForHostPollSeconds: process.env.GOOGLE_WAIT_FOR_HOST_POLL_SECONDS ? Number(process.env.GOOGLE_WAIT_FOR_HOST_POLL_SECONDS) : 20,
   inactivityLimit: process.env.MEETING_INACTIVITY_MINUTES ? Number(process.env.MEETING_INACTIVITY_MINUTES) : 1,
   activateInactivityDetectionAfter: process.env.INACTIVITY_DETECTION_START_DELAY_MINUTES ? Number(process.env.INACTIVITY_DETECTION_START_DELAY_MINUTES) :  1,
   loneParticipantExitDelaySeconds: process.env.LONE_PARTICIPANT_EXIT_DELAY_SECONDS ? Number(process.env.LONE_PARTICIPANT_EXIT_DELAY_SECONDS) : 10,
